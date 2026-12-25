@@ -26,10 +26,9 @@ CONFIG = {
     # 1 = горизонтальная ориентация 240x135 (3 = развернуть на 180 градусов)
     "DISPLAY_ROTATION": 1,
 
-    # --- Аудио ---
-    "VOLUME": 75,             # 0..100, на батарее держите <= 75
+    # --- Аудио (StickS3: только WAV через M5.Speaker) ---
+    "VOLUME": 70,             # 0..100, маппится в Speaker.setVolumePercentage
     "AUTO_NEXT_TRACK": True,  # автопереход к следующему треку
-    "AUDIO_SSL_VERIFY": None, # None или "0", если HTTPS-аудио не играет
 
     # --- Кнопки / тайминги ---
     "LONG_PRESS_MS": 600,

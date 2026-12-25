@@ -86,18 +86,15 @@ def main():
         except Exception as e:
             check(name + " methods", False, str(e))
 
-    # --- audio.Player ---
+    # --- аудио: M5.Speaker (StickS3, WAV/PCM) ---
     try:
-        from audio import Player
-        check("audio.Player import", True)
-        p = Player(None)
-        for m in ("play", "stop", "pause", "resume", "set_vol", "get_state",
-                  "is_playing", "pos"):
-            check("Player." + m, hasattr(p, m))
-    except ImportError:
-        check("audio.Player import", False, "ImportError (нет ADF-стека)")
+        sp = M5.Speaker
+        for m in ("begin", "setPA", "setVolume", "setVolumePercentage",
+                  "playWavFile", "playWav", "playRaw", "tone", "stop",
+                  "isPlaying"):
+            check("Speaker." + m, hasattr(sp, m))
     except Exception as e:
-        check("audio.Player import", False, str(e))
+        check("M5.Speaker", False, str(e))
 
     # --- network (Wi-Fi) ---
     try:

@@ -25,7 +25,6 @@ from M5 import BtnA, BtnB
 import time
 import os
 import gc
-import errno
 import network
 import socket
 import ssl
@@ -53,12 +52,9 @@ CONFIG = {
     # используем 1 (или 3, чтобы развернуть на 180 градусов).
     "DISPLAY_ROTATION": 1,
 
-    # --- Аудио ---
-    "VOLUME": 75,              # 0..100 (шкала audio.Player). <=75 на батарее,
-                               # чтобы избежать перезагрузок по просадке питания.
+    # --- Аудио (StickS3: только WAV через M5.Speaker) ---
+    "VOLUME": 70,              # громкость 0..100 (маппится в Speaker.setVolumePercentage)
     "AUTO_NEXT_TRACK": True,   # автопереход к следующему треку по окончании
-    "AUDIO_SSL_VERIFY": None,  # None = по умолчанию. Если HTTPS-аудио не играет,
-                               # попробуйте "0" (отключить проверку сертификата).
 
     # --- Кнопки / тайминги ---
     "LONG_PRESS_MS": 600,      # порог "длинного" нажатия
@@ -97,10 +93,13 @@ RED = 0xFF5050
 GREEN = 0x40C040
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp")
-MUSIC_EXTS = (".mp3", ".wav", ".amr")
+# StickS3: M5.Speaker декодирует только WAV (PCM). MP3/AMR не поддерживаются
+# этой прошивкой (ADF audio.Player на StickS3 не инициализируется).
+MUSIC_EXTS = (".wav",)
 
 TMP_DIR = "/flash/m5media"
 TMP_PATH = "/flash/m5media/photo.tmp"
+TMP_MUSIC_PATH = "/flash/m5media/music.wav"
 
 screen_w = 240
 screen_h = 135
@@ -108,8 +107,8 @@ FONT_S = None
 FONT_B = None
 
 wlan = None
-player = None
 audio_ok = False
+track_active = False  # загруженный трек играет/должен играть (для автоперехода)
 
 images = []
 music = []
@@ -307,7 +306,7 @@ def _readline(sock, buf):
         idx = buf.find(b"\n")
         if idx >= 0:
             line = bytes(buf[:idx + 1])
-            del buf[:idx + 1]
+            buf[:] = buf[idx + 1:]
             return line
         try:
             chunk = sock.recv(2048)
@@ -316,7 +315,7 @@ def _readline(sock, buf):
         if not chunk:
             if len(buf):
                 line = bytes(buf)
-                del buf[:]
+                buf[:] = b""
                 return line
             return b""
         buf.extend(chunk)
@@ -336,11 +335,11 @@ def _write_body(sock, out_path, buf, length):
                     take = length
                 f.write(buf[:take])
                 received += take
-                del buf[:take]
+                buf[:] = buf[take:]
             else:
                 f.write(buf)
                 received += len(buf)
-                del buf[:]
+                buf[:] = b""
         while True:
             if length >= 0 and received >= length:
                 break
@@ -358,6 +357,9 @@ def _write_body(sock, out_path, buf, length):
             f.write(chunk)
             received += len(chunk)
         f.flush()
+    except Exception:
+        # запись не удалась (например, кончилось место на флеше) — считаем провал
+        pass
     finally:
         try:
             f.close()
@@ -463,6 +465,7 @@ def _download_once(url, out_path):
 
 
 def stream_download(url, out_path, max_redirects=3):
+    _ensure_tmp_dir()
     current = url
     for _ in range(max_redirects + 1):
         res = _download_once(current, out_path)
@@ -607,8 +610,9 @@ def draw_photo(path, ext):
     dh = int(h * scale)
     x = (sw - dw) // 2
     y = (sh - dh) // 2
-    # maxW/maxH задают "вписать не больше", декодер сохраняет пропорции
-    draw_img(path, ext, x, y, sw, sh)
+    # maxW/maxH = целевые размеры "вписать" (декодер сохраняет пропорции);
+    # передаём точные dw/dh, чтобы не было двойного масштабирования.
+    draw_img(path, ext, x, y, dw, dh)
 
 
 def redraw_photo():
@@ -651,45 +655,53 @@ def next_photo():
 # 8. AUDIO MANAGER
 # =====================================================================
 def audio_init():
-    global player, audio_ok
+    global audio_ok
     try:
-        from audio import Player
-        player = Player(None)
-        player.set_vol(CONFIG["VOLUME"])
+        M5.Speaker.begin()
+        M5.Speaker.setPA(True)  # включить усилитель (AW8737A) — без него тишина
+        M5.Speaker.setVolumePercentage(CONFIG["VOLUME"] / 100.0)
         audio_ok = True
     except Exception:
-        player = None
         audio_ok = False
 
 
 def play_track(url):
-    global player
+    global track_active
     if not audio_ok:
         return False
     try:
-        player.stop()
+        M5.Speaker.stop()
     except Exception:
         pass
+    # Скачиваем WAV во временный файл, затем проигрываем.
+    # M5.Speaker не стримит по сети — нужен локальный файл.
     try:
-        player.play(url, pos=0, volume=-1, sync=False,
-                    verify=CONFIG["AUDIO_SSL_VERIFY"])
+        ok = stream_download(url, TMP_MUSIC_PATH)
+    except Exception:
+        ok = False
+    if not ok:
+        return False
+    gc.collect()
+    try:
+        M5.Speaker.playWavFile(TMP_MUSIC_PATH)
+        track_active = True
         return True
     except Exception:
+        track_active = False
         return False
 
 
 def audio_update():
-    global music_index
+    global music_index, track_active
     if not audio_ok or not CONFIG["AUTO_NEXT_TRACK"]:
         return
     if music_index < 0 or not music:
         return
-    try:
-        st = player.get_state()
-        if st["status"] == player.STATUS_FINISHED:
+    if track_active and not M5.Speaker.isPlaying():
+        # трек доиграл до конца
+        track_active = False
+        if len(music) > 1:
             next_track()
-    except Exception:
-        pass
 
 
 def next_track():
@@ -830,12 +842,11 @@ buttons = ButtonManager()
 # =====================================================================
 # 11. MAIN LOOP
 # =====================================================================
-def ensure_temp_dir():
+def _ensure_tmp_dir():
     try:
         os.mkdir(TMP_DIR)
-    except OSError as exc:
-        if exc.args[0] != errno.EEXIST:
-            pass
+    except OSError:
+        pass  # уже существует — это нормально
 
 
 def init_display():
@@ -901,7 +912,7 @@ def run_loop():
 
 def main():
     init_display()
-    ensure_temp_dir()
+    _ensure_tmp_dir()
     while True:
         if do_boot():
             run_loop()
